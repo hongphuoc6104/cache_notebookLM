@@ -1,0 +1,23 @@
+# Virtual environments & Python caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Runtime state, credentials, cookies & local project caches
+.nblm/
+.notebooklm.json
+*storage_state*
+*cdp_config*
+*cookie*
+hook_state.json
+chrome-cdp/
+*.log
+*.pid
+.env
+.env.*
+*.pem
+*.key
+*.p12
+.DS_Store

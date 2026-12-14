@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+P="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+exec "$P/.venv/bin/python" "$P/bin/nblm_memory.py" "$@"

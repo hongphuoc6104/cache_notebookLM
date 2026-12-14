@@ -1,0 +1,4 @@
+notebooklm-py>=0.8.7
+websocket-client>=1.8.0
+markdownify>=1.0.0
+beautifulsoup4>=4.12.0

@@ -1,0 +1,18 @@
+{
+  "notebooklm-memory": {
+    "SessionStart": [
+      { "type": "command", "command": "python3 ./hooks/memory_hooks.py session_start", "timeout": 5 }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          { "type": "command", "command": "python3 ./hooks/memory_hooks.py post_tool", "timeout": 5 }
+        ]
+      }
+    ],
+    "Stop": [
+      { "type": "command", "command": "python3 ./hooks/memory_hooks.py stop", "timeout": 5 }
+    ]
+  }
+}

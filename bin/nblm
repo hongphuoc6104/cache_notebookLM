@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# notebooklm-py CLI; on auth failure, re-sync cookies from CDP Chrome and retry once.
+P="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+out="$("$P/.venv/bin/notebooklm" "$@" 2>&1)"; rc=$?
+if [ $rc -ne 0 ] && grep -qiE "auth|login|cookie|unauthori|expired|401|403" <<<"$out"; then
+  echo "[nblm] auth error -> nblm-cdp sync-auth" >&2
+  "$P/bin/nblm-cdp" sync-auth >&2 && exec "$P/.venv/bin/notebooklm" "$@"
+fi
+printf '%s\n' "$out"; exit $rc
