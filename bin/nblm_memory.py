@@ -978,8 +978,13 @@ def cmd_bootstrap(a):
                 clist = cols if isinstance(cols, list) else cols.get("collections", [])
                 cid = next((c["id"] for c in clist if c.get("name") == a.collection), None)
                 if not cid:
-                    created = run_json(["collection", "create", a.collection])
-                    cid = (created.get("collection") or created).get("id")
+                    try:
+                        created = run_json(["collection", "create", a.collection])
+                        cid = (created.get("collection") or created).get("id")
+                    except Exception:
+                        cols2 = run_json(["collection", "list"])
+                        clist2 = cols2 if isinstance(cols2, list) else cols2.get("collections", [])
+                        cid = next((c["id"] for c in clist2 if c.get("name") == a.collection), None)
                 if cid:
                     run(["collection", "add", cid, mem["id"], docs["id"]])
                     col_status = f"added to '{a.collection}'"
