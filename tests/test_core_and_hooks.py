@@ -125,6 +125,49 @@ class CoreSecurityAndCrossOsTests(unittest.TestCase):
             found = nm._find_latest_brain_dir(proj, home=home, env={}, platform_name="linux")
             self.assertEqual(found, conv_dir)
 
+    def test_claude_transcript_slug_discovery_and_parsing(self):
+        self.assertEqual(nm._claude_project_slug(Path("/home/u/Desktop/luận văn ")), "-home-u-Desktop-lu-n-v-n-")
+        self.assertEqual(nm._claude_project_slug(r"C:\Users\An\proj x"), "C--Users-An-proj-x")
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "home"
+            proj = Path(td) / "luận văn thử "
+            proj.mkdir(parents=True)
+            sdir = home / ".claude" / "projects" / nm._claude_project_slug(proj)
+            sdir.mkdir(parents=True)
+            old, new = sdir / "old-sess.jsonl", sdir / "new-sess.jsonl"
+            old.write_text("{}\n", encoding="utf-8")
+            new.write_text("{}\n", encoding="utf-8")
+            os.utime(old, (1, 1))
+            self.assertEqual(nm._find_latest_claude_transcript(proj, home=home, env={}), new)
+            self.assertTrue(nm._is_claude_transcript(new))
+            cfg_env = {"CLAUDE_CONFIG_DIR": str(home / ".claude")}
+            self.assertEqual(nm._find_latest_claude_transcript(proj, home=Path(td) / "x", env=cfg_env), new)
+
+            # Fallback when the slug dir is missing: match the recorded cwd inside the transcript
+            proj2 = Path(td) / "p2"
+            proj2.mkdir()
+            self.assertIsNone(nm._find_latest_claude_transcript(proj2, home=home, env={}))
+            other = home / ".claude" / "projects" / "weird-slug"
+            other.mkdir()
+            sess = other / "s.jsonl"
+            sess.write_text(json.dumps({"type": "user", "cwd": str(proj2)}) + "\n", encoding="utf-8")
+            self.assertEqual(nm._find_latest_claude_transcript(proj2, home=home, env={}), sess)
+
+        self.assertEqual(
+            nm._claude_turn({"type": "user", "timestamp": "2026-12-17T05:00:00Z",
+                             "message": {"role": "user", "content": "<system-reminder>x</system-reminder>hỏi gì đó"}}),
+            ("user", "hỏi gì đó", "2026-12-17 05:00"),
+        )
+        self.assertEqual(
+            nm._claude_turn({"type": "assistant", "message": {"content": [
+                {"type": "thinking", "thinking": "secret"}, {"type": "text", "text": "trả lời"},
+                {"type": "tool_use", "name": "Bash"}]}})[1],
+            "trả lời",
+        )
+        self.assertIsNone(nm._claude_turn({"type": "user", "message": {"content": [{"type": "tool_result", "content": "out"}]}}))
+        self.assertIsNone(nm._claude_turn({"type": "assistant", "isSidechain": True, "message": {"content": "sub"}}))
+        self.assertIsNone(nm._claude_turn({"type": "attachment"}))
+
     def test_bootstrap_and_account_passthrough_exit_code_3(self):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)

@@ -27,7 +27,7 @@ Bộ công cụ đa nền tảng (**Linux, macOS, Windows**) và đa tác nhân 
 3. **Everything-to-NotebookLM Ingestion (`save`, `ingest`, `log`, `sync-chat`, `sync-artifacts`, `snapshot-repo`)**
    - Tự động chuyển đổi sang Markdown sạch trước khi lưu: `.docx`, `.pptx`, `.xlsx`, `.odt`, `.csv`, `.tsv`, `.json`/`.jsonl` (tóm tắt schema + mẫu nếu >150KB), `.html`, `.ipynb`, và thư mục code (lọc theo `.gitignore`).
    - Nạp trực tiếp định dạng gốc NotebookLM hỗ trợ: `.pdf`, `.mp3/.wav/.m4a`, Web URLs (`--fallback-fetch`), YouTube transcripts, Google Drive (Docs/Slides/Sheets/PDF), và batch URLs (`--async-urls`).
-   - Đồng bộ gia tăng hội thoại (`transcript.jsonl` → `sync-chat`), plan/artifacts (`sync-artifacts`), và snapshot kiến trúc repo (`snapshot-repo`).
+   - Đồng bộ gia tăng hội thoại Antigravity hoặc Claude Code (`transcript.jsonl` / `~/.claude/projects/*/*.jsonl` → `sync-chat`), plan/artifacts (`sync-artifacts`), và snapshot kiến trúc repo (`snapshot-repo`).
    - **Bảo mật tự động**: Từ chối đọc `.env`, `storage_state.json`, `cdp_config.json`, `*.pem/*.key` và tự động redact token/API key/cookie trước khi ghi archive hoặc upload.
 
 4. **Chứng thực & Xác minh (`verify` & `sync`)**

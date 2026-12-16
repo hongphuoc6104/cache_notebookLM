@@ -36,7 +36,7 @@ All subcommands support `--json`. When multiple candidates exist and stdin is no
   - `STATUS`: `open in-progress blocked resolved done accepted superseded wontfix`
 - `nblm-memory ingest <url|youtube|drive|file|dir> [--scope auto|memory|docs] [--kind K] [--title T] [--native] [--async-urls u1 u2]`
 - `nblm-memory log --topic "Topic" --text "..." [--agent role]`
-- `nblm-memory sync-chat [--transcript path] [--conv-id id] [--max-chars 50000]`
+- `nblm-memory sync-chat [--source auto|claude|antigravity] [--transcript path] [--conv-id id] [--max-chars 50000]` — auto-detects the newest Antigravity `transcript.jsonl` or Claude Code `~/.claude/projects/<slug>/<session>.jsonl` (honors `CLAUDE_CONFIG_DIR`; text turns only, tools/thinking skipped)
 - `nblm-memory sync-artifacts [--dir path] [--agent role]`
 - `nblm-memory snapshot-repo [--commits 15]`
 - `nblm-memory status "<id|title>" <status> [--note "..."]`

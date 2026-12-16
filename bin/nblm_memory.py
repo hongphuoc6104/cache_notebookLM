@@ -1636,18 +1636,91 @@ def _find_latest_brain_dir(
     return max(cands, key=lambda x: x[0])[1]
 
 
+def _claude_projects_root(home: Path | None = None, env: dict[str, str] | None = None) -> Path:
+    """Claude Code stores transcripts in <CLAUDE_CONFIG_DIR or ~/.claude>/projects/<slug>/<session>.jsonl."""
+    e = os.environ if env is None else env
+    base = e.get("CLAUDE_CONFIG_DIR")
+    return (Path(base).expanduser() if base else (home or Path.home()) / ".claude") / "projects"
+
+
+def _claude_project_slug(root: Path) -> str:
+    """Claude Code replaces every non-alphanumeric char of the cwd with '-' (works for POSIX and C:\\ paths)."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(root))
+
+
+def _find_latest_claude_transcript(
+    root: Path,
+    home: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> Path | None:
+    proj_root = _claude_projects_root(home=home, env=env)
+    if not proj_root.is_dir():
+        return None
+    cands: list[Path] = []
+    slug_dir = proj_root / _claude_project_slug(root)
+    if slug_dir.is_dir():
+        cands = [f for f in slug_dir.glob("*.jsonl") if f.is_file()]
+    if not cands:
+        # Fallback: slug rules may differ across versions — match on the recorded cwd instead.
+        needle = json.dumps(str(root))
+        for f in proj_root.glob("*/*.jsonl"):
+            try:
+                with f.open("r", encoding="utf-8", errors="replace") as fh:
+                    head = "".join(fh.readline() for _ in range(30))
+            except OSError:
+                continue
+            if f'"cwd":{needle}' in head.replace('"cwd": ', '"cwd":'):
+                cands.append(f)
+    return max(cands, key=lambda f: f.stat().st_mtime) if cands else None
+
+
+def _claude_turn(obj: dict) -> tuple[str, str, str] | None:
+    """Return (role, text, stamp) for a Claude Code transcript record, skipping tools/thinking/meta."""
+    if obj.get("type") not in ("user", "assistant") or not isinstance(obj.get("message"), dict):
+        return None
+    if obj.get("isSidechain") or obj.get("isMeta"):
+        return None
+    content = obj["message"].get("content")
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text")
+    else:
+        return None
+    text = re.sub(r"<system-reminder>.*?</system-reminder>", "", text, flags=re.S)
+    text = re.sub(r"<(command-[a-z]+|local-command-stdout)>.*?</\1>", "", text, flags=re.S).strip()
+    if not text:
+        return None
+    return obj["type"], text, str(obj.get("timestamp") or "")[:16].replace("T", " ")
+
+
+def _is_claude_transcript(tr: Path) -> bool:
+    # Claude: <config>/projects/<slug>/<session>.jsonl ; Antigravity: brain/<id>/.system_generated/logs/transcript.jsonl
+    return tr.parent.parent.name == "projects"
+
+
 def cmd_sync_chat(a):
     p = Project.find()
     agent = current_agent(getattr(a, "agent", None))
+    source = getattr(a, "source", "auto") or "auto"
     if a.transcript:
         tr = Path(a.transcript).expanduser().resolve()
-        conv_id = a.conv_id or tr.parent.parent.parent.name
+        conv_id = a.conv_id or (tr.stem if _is_claude_transcript(tr) else tr.parent.parent.parent.name)
     else:
-        bdir = _find_latest_brain_dir(p.root)
-        if not bdir:
-            raise SystemExit("Could not auto-detect matching transcript.jsonl; pass --transcript <path>.")
-        tr = bdir / ".system_generated" / "logs" / "transcript.jsonl"
-        conv_id = a.conv_id or bdir.name
+        found: list[tuple[float, Path, str]] = []
+        if source in ("auto", "antigravity"):
+            bdir = _find_latest_brain_dir(p.root)
+            if bdir:
+                t = bdir / ".system_generated" / "logs" / "transcript.jsonl"
+                found.append((t.stat().st_mtime, t, bdir.name))
+        if source in ("auto", "claude"):
+            ct = _find_latest_claude_transcript(p.root)
+            if ct:
+                found.append((ct.stat().st_mtime, ct, ct.stem))
+        if not found:
+            raise SystemExit("Could not auto-detect a matching transcript (Antigravity or Claude Code); pass --transcript <path>.")
+        _, tr, auto_id = max(found, key=lambda x: x[0])
+        conv_id = a.conv_id or auto_id
 
     lines = tr.read_text(encoding="utf-8", errors="replace").splitlines()
     synced = p.reg.setdefault("synced_transcripts", {})
@@ -1661,6 +1734,15 @@ def cmd_sync_chat(a):
         try:
             obj = json.loads(ln)
         except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if isinstance(obj.get("message"), dict):
+            ct = _claude_turn(obj)
+            if ct:
+                role, text, stamp = ct
+                limit = 2000 if role == "user" else 2500
+                turns.append(f"**{'User' if role == 'user' else 'Assistant'}** {stamp}: {_clip(text, limit)}")
             continue
         role = str(obj.get("role") or "").lower()
         typ = str(obj.get("type") or "").upper()
@@ -2305,6 +2387,8 @@ def main(argv: list[str] | None = None):
 
     s = sp.add_parser("sync-chat", help="incrementally sync agent transcript.jsonl into [CHAT] Transcripts")
     s.add_argument("--transcript"); s.add_argument("--conv-id"); s.add_argument("--agent")
+    s.add_argument("--source", choices=["auto", "claude", "antigravity"], default="auto",
+                   help="where to auto-detect the transcript (newest wins with auto)")
     s.add_argument("--max-chars", type=int, default=50000); s.set_defaults(f=cmd_sync_chat)
 
     s = sp.add_parser("sync-artifacts", help="sync brain plans/walkthroughs/reports into NotebookLM")
