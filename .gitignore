@@ -4,20 +4,35 @@ venv/
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# Runtime state, credentials, cookies & local project caches
+# Runtime state, credentials, cookies, accounts & local project caches
 .nblm/
+.notebooklm/
 .notebooklm.json
+accounts.json
 *storage_state*
 *cdp_config*
 *cookie*
 hook_state.json
-chrome-cdp/
+chrome-cdp*/
 *.log
 *.pid
+*.lock
+
+# Secrets & certificates
 .env
 .env.*
 *.pem
 *.key
 *.p12
+*.pfx
+
+# OS & editor files
 .DS_Store
+Thumbs.db
+Desktop.ini
+*~
+*.swp

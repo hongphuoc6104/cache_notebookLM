@@ -8,8 +8,8 @@ Distilled from Google NotebookLM official architecture & capabilities so agents 
   - `docs` holds primary evidence (papers, PDFs, specs, web docs, Drive docs, YouTube talks, audio recordings). Never pollute `docs` with chat drafts so `verify` citations remain authoritative.
   - `memory` holds evolving project state (`CHAT`, `PLAN`, `ISSUE`, `BUG`, `DECISION`, `EXP`, `DOC`, `CODE`, `NOTE`, `INDEX`).
 
-## 2. Source Limits & Engineering Patterns (50 Sources / 500k Words Each)
-- Standard tier allows **50 sources per notebook**, up to **500,000 words per source**.
+## 2. Source Limits & Engineering Patterns (300 Sources / 500k Words Each)
+- NotebookLM Plus / Pro tier allows **300 sources per notebook** (50 on Free tier), up to **500,000 words per source**.
 - **Maximize capacity**:
   - Bundle related small files/code directories into one structured `[CODE]` or `[DOC]` source rather than uploading 30 tiny files as separate sources.
   - Use log rotation (`nblm-memory save`) for `[CHAT]`, `[PLAN]`, `[EXP]` so months of work stay in 1–2 sources until 350k chars.
@@ -34,7 +34,7 @@ Distilled from Google NotebookLM official architecture & capabilities so agents 
 - **Interactive Citation Notes (`--save-as-note`)**: Save critical synthesized findings directly inside the NotebookLM UI with interactive `[N]` hover-anchor citations intact.
 
 ## 5. Fast & Deep Research (Web & Google Drive)
-- **Fast Discovery (non-mutating)**: `nblm-memory research "<topic>" --action discover` returns candidate web sources without bloating the 50-source cap.
+- **Fast Discovery (non-mutating)**: `nblm-memory research "<topic>" --action discover` returns candidate web sources without bloating the 300-source cap.
 - **Deep Research + Cited Import**: `nblm-memory research "<topic>" --mode deep --from web --action import-cited --scope docs` runs deep synthesis and imports **only cited** high-signal sources into `docs`.
 - Use `--from drive` to discover relevant documents across the user's Google Drive.
 
@@ -56,6 +56,6 @@ Distilled from Google NotebookLM official architecture & capabilities so agents 
   `nblm-memory studio export <artifact_id> --title "Report Draft" --export-type docs`
 
 ## 7. Account Organization & Sharing
-- **Collections**: `bootstrap` groups project notebooks into `"Antigravity Projects"` via `nblm collection`.
+- **Collections**: `bootstrap` groups project notebooks into an Account Collection (default `"Antigravity Projects"`) via `nblm collection`.
 - **Labels**: `nblm-memory` tags every source with kind emoji (`🐞 BUG`, `🧪 EXP`, `📚 REF`) and lifecycle status (`status: open`, `status: resolved`, etc.).
-- **Sharing**: `nblm share add colab@example.com --permission viewer` or `nblm share view-level chat-only` for safe external Q&A.
+- **Sharing**: `nblm share add <collaborator-email> --permission viewer` or `nblm share view-level chat-only` for safe external Q&A or multi-profile access.

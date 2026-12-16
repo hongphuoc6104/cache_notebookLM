@@ -1,0 +1,40 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/.venv/bin/python\" \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" session_start || \"${CLAUDE_PLUGIN_ROOT}\\.venv\\Scripts\\python.exe\" \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" session_start || py -3 \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" session_start || python3 \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" session_start || python \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" session_start",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/.venv/bin/python\" \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" post_tool || \"${CLAUDE_PLUGIN_ROOT}\\.venv\\Scripts\\python.exe\" \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" post_tool || py -3 \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" post_tool || python3 \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" post_tool || python \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" post_tool",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/.venv/bin/python\" \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" stop || \"${CLAUDE_PLUGIN_ROOT}\\.venv\\Scripts\\python.exe\" \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" stop || py -3 \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" stop || python3 \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" stop || python \"${CLAUDE_PLUGIN_ROOT}/adapters/claude/hooks.py\" stop",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

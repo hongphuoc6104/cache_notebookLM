@@ -1,9 +1,26 @@
-#!/usr/bin/env bash
-# notebooklm-py CLI; on auth failure, re-sync cookies from CDP Chrome and retry once.
-P="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-out="$("$P/.venv/bin/notebooklm" "$@" 2>&1)"; rc=$?
-if [ $rc -ne 0 ] && grep -qiE "auth|login|cookie|unauthori|expired|401|403" <<<"$out"; then
-  echo "[nblm] auth error -> nblm-cdp sync-auth" >&2
-  "$P/bin/nblm-cdp" sync-auth >&2 && exec "$P/.venv/bin/notebooklm" "$@"
+#!/bin/sh
+set -eu
+SOURCE="$0"
+while [ -L "$SOURCE" ]; do
+  DIR="$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)"
+  case "$SOURCE" in
+    -*) TARGET="$(readlink "./$SOURCE")" ;;
+    *) TARGET="$(readlink "$SOURCE")" ;;
+  esac
+  case "$TARGET" in
+    /*) SOURCE="$TARGET" ;;
+    *) SOURCE="$DIR/$TARGET" ;;
+  esac
+done
+BIN_DIR="$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)"
+PLUGIN_DIR="$(CDPATH= cd -- "$BIN_DIR/.." && pwd)"
+if [ -x "$PLUGIN_DIR/.venv/bin/python" ]; then
+  PY="$PLUGIN_DIR/.venv/bin/python"
+elif [ -x "$PLUGIN_DIR/.venv/Scripts/python.exe" ]; then
+  PY="$PLUGIN_DIR/.venv/Scripts/python.exe"
+elif command -v python3 >/dev/null 2>&1; then
+  PY="python3"
+else
+  PY="python"
 fi
-printf '%s\n' "$out"; exit $rc
+exec "$PY" "$PLUGIN_DIR/bin/nblm_wrap.py" "$@"

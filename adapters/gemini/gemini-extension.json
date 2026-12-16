@@ -1,0 +1,7 @@
+{
+  "name": "cache-notebooklm",
+  "version": "3.0.0",
+  "description": "Cross-platform NotebookLM project memory, 4-tier quota-saving local cache, multi-account discovery, grounded verification, and Studio artifact automation.",
+  "contextFileName": "../../rules/global_rule.md",
+  "skills": "../../skills"
+}

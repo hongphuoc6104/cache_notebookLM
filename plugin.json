@@ -1,13 +1,13 @@
 {
   "name": "notebooklm",
   "displayName": "NotebookLM Knowledge Hub & Cache",
-  "description": "Universal NotebookLM project memory, 4-tier quota-saving local cache, multi-format ingestion, grounded claim verification, Studio artifact automation, and multi-agent communication bus.",
-  "version": "2.0.0",
+  "description": "Cross-platform NotebookLM project memory and 4-tier quota-saving local cache with multi-account auto-discovery, multi-format ingestion, grounded claim verification, Studio artifact automation, and multi-agent communication bus.",
+  "version": "3.0.0",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/hongphuoc6104/cache_notebookLM",
   "suggestedPrompts": [
-    "Bootstrap NotebookLM cache và kết nối memory + docs cho dự án hiện tại",
-    "Kiểm chứng các luận điểm hoặc số liệu với NotebookLM (nblm-memory verify)",
-    "Kiểm tra quota 50 nguồn, đồng bộ transcript/artifacts và tóm tắt tiến độ"
+    "Khám phá tài khoản Google (nblm-account discover) và bootstrap NotebookLM cho dự án này",
+    "Kiểm chứng các luận điểm hoặc số liệu với tài liệu gốc (nblm-memory verify)",
+    "Kiểm tra quota 300 nguồn, profile đang dùng và đồng bộ tiến độ phiên làm việc"
   ]
 }

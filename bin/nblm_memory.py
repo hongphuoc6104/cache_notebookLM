@@ -13,7 +13,7 @@ Two notebooks per project (see .notebooklm.json):
   Tier 3 : Grounded Q&A & strict claim verification (`ask`, `verify`)
 
 Multi-Agent Bus:
-  - Cross-process fcntl.flock on .nblm/.lock
+  - Cross-process advisory lock on .nblm/.lock (fcntl on POSIX, msvcrt on Windows)
   - Agent attribution via --agent or $AGY_AGENT_ROLE
   - Resilient offline/rate-limit queue (.nblm/outbox.jsonl + `flush`)
 """
@@ -24,7 +24,6 @@ import concurrent.futures as cf
 import contextlib
 import csv
 import datetime as dt
-import fcntl
 import hashlib
 import html as html_lib
 import json
@@ -39,11 +38,25 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+try:
+    import fcntl  # type: ignore[import-not-found]
+except ImportError:
+    fcntl = None
+
+try:
+    import msvcrt  # type: ignore[import-not-found]
+except ImportError:
+    msvcrt = None
+
 _REG_LOCK = threading.Lock()
+_PROFILE_OVERRIDE: str | None = None
 
 PLUGIN = Path(__file__).resolve().parent.parent
-NBLM = str(PLUGIN / "bin" / "nblm")
-NBLM_CDP = str(PLUGIN / "bin" / "nblm-cdp")
+NBLM_WRAP = str(PLUGIN / "bin" / "nblm_wrap.py")
+NBLM_CDP_PY = str(PLUGIN / "bin" / "nblm_cdp.py")
+NBLM_ACCOUNTS_PY = str(PLUGIN / "bin" / "nblm_accounts.py")
+NBLM = NBLM_WRAP  # backward-compat alias
+NBLM_CDP = NBLM_CDP_PY  # backward-compat alias
 DEFAULT_REPO_URL = "https://github.com/hongphuoc6104/cache_notebookLM.git"
 
 KIND_EMOJI = {
@@ -75,8 +88,8 @@ ADD_MAX = 100_000
 ROTATE_CHARS = 350_000
 CACHE_TTL = 600
 QUERY_CACHE_TTL = 86_400
-SOURCE_SOFT_WARN = 40
-SOURCE_HARD_LIMIT = 50
+SOURCE_SOFT_WARN = 250
+SOURCE_HARD_LIMIT = 300
 
 _SECRET_PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
@@ -132,28 +145,88 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:max(0, limit - 1)].rstrip() + "…"
 
 
+def _acquire_file_lock(fh) -> None:
+    if fcntl is not None:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        return
+    if msvcrt is not None:
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() == 0:
+            fh.write(b"\0")
+            fh.flush()
+        deadline = time.monotonic() + 60.0
+        while True:
+            fh.seek(0)
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+
+def _release_file_lock(fh) -> None:
+    if fcntl is not None:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:
+        fh.seek(0)
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+
+
 @contextlib.contextmanager
 def project_lock(root: Path):
     """Cross-process advisory lock protecting .nblm state and same-source writes."""
     lock_path = root / ".nblm" / ".lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+") as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+    with lock_path.open("a+b") as f:
+        _acquire_file_lock(f)
         try:
             yield
         finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            _release_file_lock(f)
 
 
-def run_cli(exe: str, args: list[str], stdin: str | None = None, check: bool = True) -> str:
-    r = subprocess.run([exe, *args], input=stdin, capture_output=True, text=True)
+def _subproc_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = os.environ.copy()
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    if _PROFILE_OVERRIDE:
+        env["NBLM_PROFILE"] = _PROFILE_OVERRIDE
+    if extra:
+        env.update(extra)
+    return env
+
+
+def run_cli(
+    exe: str | list[str],
+    args: list[str],
+    stdin: str | None = None,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+) -> str:
+    cmd = [*exe, *args] if isinstance(exe, list) else [exe, *args]
+    r = subprocess.run(
+        cmd,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_subproc_env(env),
+    )
     if check and r.returncode != 0:
-        raise RuntimeError(f"{Path(exe).name} {' '.join(str(a) for a in args[:3])}… failed:\n{r.stdout[-1500:]}\n{r.stderr[-1500:]}")
+        label = Path(cmd[1] if len(cmd) > 1 and cmd[0] == sys.executable else cmd[0]).name
+        raise RuntimeError(f"{label} {' '.join(str(a) for a in args[:3])}… failed:\n{r.stdout[-1500:]}\n{r.stderr[-1500:]}")
     return r.stdout
 
 
 def run(args: list[str], stdin: str | None = None, check: bool = True) -> str:
-    return run_cli(NBLM, ["--quiet", *args], stdin=stdin, check=check)
+    return run_cli([sys.executable, NBLM_WRAP], ["--quiet", *args], stdin=stdin, check=check)
 
 
 def run_json(args: list[str], stdin: str | None = None):
@@ -162,6 +235,95 @@ def run_json(args: list[str], stdin: str | None = None):
     if not idx:
         raise RuntimeError(f"Unexpected output: {out[:300]}")
     return json.loads(out[min(idx):])
+
+
+def _load_accounts_mod():
+    bin_dir = str(PLUGIN / "bin")
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    import nblm_accounts  # type: ignore[import-not-found]
+    return nblm_accounts
+
+
+def mask_email(email: str | None) -> str | None:
+    if not email or not isinstance(email, str):
+        return None
+    s = email.strip()
+    if not s:
+        return None
+    if "@" not in s:
+        return s[:2] + "***" if len(s) > 2 else "***"
+    local, domain = s.split("@", 1)
+    if len(local) <= 1:
+        masked = "*"
+    elif len(local) == 2:
+        masked = local[0] + "*"
+    else:
+        masked = f"{local[:2]}***{local[-1]}"
+    return f"{masked}@{domain}"
+
+
+def _active_account_info(root: Path | None = None) -> dict:
+    """Return active profile, masked email (never raw email), and binding source."""
+    cwd = root or Path.cwd().resolve()
+    profile = "default"
+    source = "fallback"
+    email: str | None = None
+
+    env_prof = (os.environ.get("NBLM_PROFILE") or "").strip()
+    proj_prof = ""
+    if root and (root / ".notebooklm.json").is_file():
+        try:
+            cfg = json.loads((root / ".notebooklm.json").read_text(encoding="utf-8"))
+            acc = cfg.get("account")
+            if isinstance(acc, dict):
+                proj_prof = str(acc.get("profile") or "").strip()
+            elif isinstance(acc, str):
+                proj_prof = acc.strip()
+        except Exception:
+            pass
+
+    if _PROFILE_OVERRIDE:
+        profile, source = _PROFILE_OVERRIDE, "flag"
+    elif env_prof:
+        profile, source = env_prof, "env"
+    elif proj_prof:
+        profile, source = proj_prof, "project"
+    else:
+        try:
+            acc_mod = _load_accounts_mod()
+            profile = acc_mod.resolve_profile(cwd)
+            source = "default" if profile else "fallback"
+            profile = profile or "default"
+        except Exception:
+            profile, source = "default", "fallback"
+
+    try:
+        acc_mod = _load_accounts_mod()
+        nb_home = acc_mod.notebooklm_home()
+        acc_file = nb_home / "accounts.json"
+        if acc_file.is_file():
+            data = json.loads(acc_file.read_text(encoding="utf-8"))
+            profiles_map = data.get("profiles") if isinstance(data, dict) else None
+            if isinstance(profiles_map, dict) and profile in profiles_map:
+                entry = profiles_map[profile]
+                email = entry.get("email") if isinstance(entry, dict) else (entry if isinstance(entry, str) else None)
+            elif isinstance(data, dict) and isinstance(data.get("accounts"), dict) and profile in data["accounts"]:
+                entry = data["accounts"][profile]
+                email = entry.get("email") if isinstance(entry, dict) else (entry if isinstance(entry, str) else None)
+        if not email:
+            for c in acc_mod.discover(include_browsers=False):
+                if c.get("nblm_profile") == profile and c.get("email"):
+                    email = c["email"]
+                    break
+    except Exception:
+        pass
+
+    return {
+        "profile": profile,
+        "email_masked": mask_email(email),
+        "source": source,
+    }
 
 
 # ------------------------------------------------------- universal converter ---
@@ -388,17 +550,17 @@ def _iter_bundle_files(root_dir: Path) -> list[Path]:
     """List text/convertible files in a directory, respecting .gitignore when inside a git repo."""
     if (root_dir / ".git").exists() or subprocess.run(
         ["git", "-C", str(root_dir), "rev-parse", "--is-inside-work-tree"],
-        capture_output=True, text=True
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     ).returncode == 0:
         r = subprocess.run(
             ["git", "-C", str(root_dir), "ls-files", "--cached", "--others", "--exclude-standard"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         if r.returncode == 0:
             files = []
             for rel in sorted(r.stdout.splitlines()):
                 fp = root_dir / rel
-                if fp.is_file() and not any(p in SKIP_DIRS for p in fp.parts) and not is_forbidden_file(fp):
+                if fp.is_file() and not any(p in SKIP_DIRS for p in fp.relative_to(root_dir).parts) and not is_forbidden_file(fp):
                     if fp.suffix.lower() in (TEXT_EXT | CONVERTIBLE_EXT) and fp.stat().st_size < 2_000_000:
                         files.append(fp)
             return files
@@ -428,7 +590,7 @@ class Project:
         self.qcache_path = self.nblm_dir / "query_cache.json"
         self.outbox_path = self.nblm_dir / "outbox.jsonl"
         self.guides_dir = self.nblm_dir / "guides"
-        self.reg = json.loads(self.reg_path.read_text()) if self.reg_path.exists() else {}
+        self.reg = json.loads(self.reg_path.read_text(encoding="utf-8")) if self.reg_path.exists() else {}
         self.reg.setdefault("notebooks", {})
         self.reg.setdefault("items", {})
 
@@ -438,14 +600,14 @@ class Project:
         for p in [d, *d.parents]:
             f = p / ".notebooklm.json"
             if f.exists():
-                return Project(p, json.loads(f.read_text()))
+                return Project(p, json.loads(f.read_text(encoding="utf-8")))
         raise SystemExit("No .notebooklm.json found (run `nblm-memory bootstrap` in the project root).")
 
     def save_reg(self):
         self.nblm_dir.mkdir(parents=True, exist_ok=True)
         with _REG_LOCK:
             tmp = self.reg_path.with_suffix(f".{threading.get_ident()}.tmp")
-            tmp.write_text(json.dumps(self.reg, indent=1, ensure_ascii=False))
+            tmp.write_text(json.dumps(self.reg, indent=1, ensure_ascii=False), encoding="utf-8")
             tmp.replace(self.reg_path)
 
     def nb_for(self, kind: str) -> str:
@@ -457,14 +619,14 @@ class Project:
     # ---- query cache (4-tier optimization)
     def _load_qcache(self) -> dict:
         try:
-            return json.loads(self.qcache_path.read_text()) if self.qcache_path.exists() else {}
+            return json.loads(self.qcache_path.read_text(encoding="utf-8")) if self.qcache_path.exists() else {}
         except Exception:
             return {}
 
     def _save_qcache(self, data: dict):
         self.nblm_dir.mkdir(parents=True, exist_ok=True)
         tmp = self.qcache_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False))
+        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.qcache_path)
 
     def qcache_get(self, key: str) -> str | None:
@@ -502,7 +664,7 @@ class Project:
     def outbox_count(self) -> int:
         if not self.outbox_path.exists():
             return 0
-        return sum(1 for ln in self.outbox_path.read_text(errors="replace").splitlines() if ln.strip())
+        return sum(1 for ln in self.outbox_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip())
 
     # ---- sources cache
     def sources(self, nb: str, refresh: bool = False) -> dict:
@@ -649,7 +811,7 @@ class Project:
 
         core_path = self.nblm_dir / "brief_core.md"
         if core_path.exists():
-            core = core_path.read_text(errors="replace").strip()
+            core = core_path.read_text(encoding="utf-8", errors="replace").strip()
             if core:
                 sections.append("## Core Context\n" + _clip(core, 1500))
 
@@ -683,7 +845,7 @@ class Project:
         )
         sess_lines: list[str] = []
         for cf_path in chat_files:
-            txt = cf_path.read_text(errors="replace")
+            txt = cf_path.read_text(encoding="utf-8", errors="replace")
             chunks = re.split(r"(?=^### Session )", txt, flags=re.M)
             for ch in reversed([c.strip() for c in chunks if c.strip().startswith("### Session ")]):
                 first_line, _, rest = ch.partition("\n")
@@ -724,7 +886,7 @@ class Project:
 
 
 def _summarize_archive_file(path: Path, line_cap: int = 180) -> str:
-    lines = path.read_text(errors="replace").splitlines()
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     title = path.stem
     body_lines: list[str] = []
     for ln in lines:
@@ -847,7 +1009,7 @@ def find_or_create_nb(title: str) -> dict:
 def cmd_init(a):
     root = Path.cwd().resolve()
     f = root / ".notebooklm.json"
-    old = json.loads(f.read_text()) if f.exists() else {}
+    old = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     if a.create_memory:
         d = run_json(["create", a.create_memory])["notebook"]
         mem = {"id": d["id"], "title": d["title"]}
@@ -860,7 +1022,9 @@ def cmd_init(a):
         raise SystemExit("Need --memory/--create-memory and --docs (first init).")
     cfg = {"version": 2, "project": a.project or old.get("project") or root.name,
            "notebooks": {"memory": mem, "docs": docs}, "created": old.get("created", now()), "updated": now()}
-    f.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+    if old.get("account"):
+        cfg["account"] = old["account"]
+    f.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     p = Project(root, cfg)
     nb = mem["id"]
     title = "[INDEX] Project Memory Index"
@@ -893,19 +1057,36 @@ def _ensure_gitignore(root: Path):
             f.write(prefix + "\n".join(missing) + "\n")
 
 
+def _rmtree_safe(path: Path) -> None:
+    def _on_err(func, p, _exc):
+        try:
+            os.chmod(p, 0o700)
+            func(p)
+        except OSError:
+            pass
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_on_err)
+    else:
+        shutil.rmtree(path, onerror=_on_err)
+
+
 def _sync_toolkit_repo(root: Path, repo_url: str) -> str:
     tk = root / ".nblm" / "toolkit"
     tk.parent.mkdir(parents=True, exist_ok=True)
     if (tk / ".git").exists():
-        r = subprocess.run(["git", "-C", str(tk), "pull", "--ff-only", "--quiet"], capture_output=True, text=True)
+        r = subprocess.run(
+            ["git", "-C", str(tk), "pull", "--ff-only", "--quiet"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
         return "updated" if r.returncode == 0 else f"kept ({r.stderr.strip()[:120]})"
     if tk.exists():
-        shutil.rmtree(tk)
+        _rmtree_safe(tk)
     cmd = ["git", "clone", "--depth", "1"]
     if (PLUGIN / ".git").exists():
         cmd += ["--reference-if-able", str(PLUGIN)]
     cmd += [repo_url, str(tk)]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         if (PLUGIN / ".git").exists():
             subprocess.run(["git", "clone", "--depth", "1", str(PLUGIN), str(tk)], check=True)
@@ -915,99 +1096,186 @@ def _sync_toolkit_repo(root: Path, repo_url: str) -> str:
     return "cloned"
 
 
+def _resolve_bootstrap_account(root: Path, old_cfg: dict, account_arg: str | None) -> str:
+    """Resolve account profile for bootstrap; exit 3 with candidates JSON when user must choose."""
+    existing = None
+    acc_cfg = old_cfg.get("account")
+    if isinstance(acc_cfg, dict):
+        existing = str(acc_cfg.get("profile") or "").strip() or None
+    elif isinstance(acc_cfg, str):
+        existing = acc_cfg.strip() or None
+
+    try:
+        acc_mod = _load_accounts_mod()
+    except Exception:
+        return account_arg or existing or (os.environ.get("NBLM_PROFILE") or "").strip() or "default"
+
+    if account_arg:
+        query = account_arg.strip()
+        cands = acc_mod.discover(include_browsers=False)
+        for c in cands:
+            if c.get("nblm_profile") == query or c.get("id") == query:
+                return c.get("nblm_profile") or query
+        email_matches = [
+            c for c in cands
+            if c.get("email") and str(c["email"]).strip().lower() == query.lower() and c.get("nblm_profile")
+        ]
+        if len(email_matches) == 1:
+            return str(email_matches[0]["nblm_profile"])
+        if len(email_matches) > 1:
+            hint = (
+                f"Multiple profiles match {query!r}. Ask the user which profile to use, "
+                "then re-run `nblm-memory bootstrap --account <profile>`."
+            )
+            print(json.dumps({"needs_selection": True, "hint": hint, "candidates": email_matches}, indent=2, ensure_ascii=False))
+            print(hint, file=sys.stderr)
+            raise SystemExit(3)
+        if "@" in query:
+            browser_cands = [
+                c for c in acc_mod.discover(include_browsers=True)
+                if c.get("email") and str(c["email"]).strip().lower() == query.lower()
+            ]
+            if browser_cands:
+                cid = browser_cands[0].get("id")
+                raise SystemExit(
+                    f"Account {query!r} found in browser ({cid}) but not yet imported as a NotebookLM profile. "
+                    f"Run `nblm-memory account add --from-browser {cid} --name <profile>` first."
+                )
+            raise SystemExit(f"Account {query!r} not found. Run `nblm-memory account discover --json` to list accounts.")
+        if cands:
+            raise SystemExit(f"Profile {query!r} not found. Run `nblm-memory account discover --json` to list accounts.")
+        return query
+
+    if existing:
+        return existing
+
+    env_prof = (os.environ.get("NBLM_PROFILE") or "").strip()
+    if env_prof:
+        return env_prof
+
+    cands = acc_mod.discover(include_browsers=False)
+    auth_cands = [c for c in cands if c.get("authenticated")]
+    if len(auth_cands) > 1:
+        hint = (
+            "Multiple authenticated NotebookLM accounts found. Ask the user which account to use, "
+            "then re-run `nblm-memory bootstrap --account <profile|email>`."
+        )
+        print(json.dumps({"needs_selection": True, "hint": hint, "candidates": auth_cands}, indent=2, ensure_ascii=False))
+        print(hint, file=sys.stderr)
+        raise SystemExit(3)
+    if len(auth_cands) == 1:
+        return str(auth_cands[0].get("nblm_profile") or "default")
+    return acc_mod.resolve_profile(root) or "default"
+
+
 def cmd_bootstrap(a):
+    global _PROFILE_OVERRIDE
     root = Path.cwd().resolve()
     proj = a.project or root.name
+    cfg_path = root / ".notebooklm.json"
+    old = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
+
+    selected_profile = _resolve_bootstrap_account(root, old, getattr(a, "account", None))
+
     tk_state = _sync_toolkit_repo(root, a.repo_url)
     _ensure_gitignore(root)
 
-    cfg_path = root / ".notebooklm.json"
-    old = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
     nbs = old.get("notebooks") or {}
     mem = nbs.get("memory")
     docs = nbs.get("docs")
 
-    if not a.offline_only:
-        if a.create_memory:
-            mem = find_or_create_nb(a.create_memory)
-        elif a.memory:
-            mem = resolve_nb(a.memory)
-        elif not mem:
-            mem = find_or_create_nb(f"{proj} – Project Memory")
+    prev_override = _PROFILE_OVERRIDE
+    _PROFILE_OVERRIDE = selected_profile
+    try:
+        if not a.offline_only:
+            if a.create_memory:
+                mem = find_or_create_nb(a.create_memory)
+            elif a.memory:
+                mem = resolve_nb(a.memory)
+            elif not mem:
+                mem = find_or_create_nb(f"{proj} – Project Memory")
 
-        if a.create_docs:
-            docs = find_or_create_nb(a.create_docs)
-        elif a.docs:
-            docs = resolve_nb(a.docs)
-        elif not docs:
-            docs = find_or_create_nb(f"{proj} – Docs & References")
+            if a.create_docs:
+                docs = find_or_create_nb(a.create_docs)
+            elif a.docs:
+                docs = resolve_nb(a.docs)
+            elif not docs:
+                docs = find_or_create_nb(f"{proj} – Docs & References")
 
-    cfg = {
-        "version": 2,
-        "project": proj,
-        "toolkit_repo": a.repo_url,
-        "notebooks": {"memory": mem or {"id": "", "title": f"{proj} – Project Memory"},
-                      "docs": docs or {"id": "", "title": f"{proj} – Docs & References"}},
-        "created": old.get("created", now()),
-        "updated": now(),
-    }
-    cfg_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
-    p = Project(root, cfg)
+        cfg = {
+            "version": 2,
+            "project": proj,
+            "toolkit_repo": a.repo_url,
+            "account": {"profile": selected_profile},
+            "notebooks": {"memory": mem or {"id": "", "title": f"{proj} – Project Memory"},
+                          "docs": docs or {"id": "", "title": f"{proj} – Docs & References"}},
+            "created": old.get("created", now()),
+            "updated": now(),
+        }
+        cfg_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        try:
+            _load_accounts_mod().bind_project(root, selected_profile)
+        except Exception:
+            pass
+        p = Project(root, cfg)
 
-    core_path = p.nblm_dir / "brief_core.md"
-    if not core_path.exists():
-        core_path.write_text(
-            f"- **Project**: {proj}\n"
-            f"- **Goal**: (Update via `nblm-memory brief --set-core \"...\"`)\n"
-            f"- **Workspace**: `{root}`\n",
-            encoding="utf-8",
-        )
+        core_path = p.nblm_dir / "brief_core.md"
+        if not core_path.exists():
+            core_path.write_text(
+                f"- **Project**: {proj}\n"
+                f"- **Goal**: (Update via `nblm-memory brief --set-core \"...\"`)\n"
+                f"- **Workspace**: `{root}`\n",
+                encoding="utf-8",
+            )
 
-    col_status = "skipped"
-    if not a.offline_only and mem and docs:
-        nb_mem = mem["id"]
-        if not p.by_title(nb_mem, "[INDEX] Project Memory Index"):
-            txt = INDEX_TEMPLATE.format(project=proj, mem_title=mem["title"], mem=mem["id"],
-                                        docs_title=docs["title"], docs=docs["id"], ts=now())
-            sid = p.add_text(nb_mem, "[INDEX] Project Memory Index", txt)
-            p.remember(nb_mem, sid, "[INDEX] Project Memory Index", "INDEX", len(txt))
-            p.tag(nb_mem, sid, "INDEX", None)
-        if a.collection:
-            try:
-                cols = run_json(["collection", "list"])
-                clist = cols if isinstance(cols, list) else cols.get("collections", [])
-                cid = next((c["id"] for c in clist if c.get("name") == a.collection), None)
-                if not cid:
-                    try:
-                        created = run_json(["collection", "create", a.collection])
-                        cid = (created.get("collection") or created).get("id")
-                    except Exception:
-                        cols2 = run_json(["collection", "list"])
-                        clist2 = cols2 if isinstance(cols2, list) else cols2.get("collections", [])
-                        cid = next((c["id"] for c in clist2 if c.get("name") == a.collection), None)
-                if cid:
-                    run(["collection", "add", cid, mem["id"], docs["id"]])
-                    col_status = f"added to '{a.collection}'"
-            except Exception as e:
-                col_status = f"warn: {e}"
-        if not a.no_persona:
-            try:
-                run(["configure", "-n", mem["id"], "--persona",
-                     f"You are the Senior Architect and Historian for project {proj}. Answer concisely from project logs, plans, ADRs, bugs, and experiments, citing exact dates and [N] sources."])
-                run(["configure", "-n", docs["id"], "--persona",
-                     f"You are a Strict Technical & Scientific Verifier for {proj}. Answer strictly from uploaded reference documents with inline [N] citations, exact metrics, and explicitly flag any unsupported claims."])
-            except Exception as e:
-                print(f"[warn] configure persona: {e}", file=sys.stderr)
+        col_status = "skipped"
+        if not a.offline_only and mem and docs:
+            nb_mem = mem["id"]
+            if not p.by_title(nb_mem, "[INDEX] Project Memory Index"):
+                txt = INDEX_TEMPLATE.format(project=proj, mem_title=mem["title"], mem=mem["id"],
+                                            docs_title=docs["title"], docs=docs["id"], ts=now())
+                sid = p.add_text(nb_mem, "[INDEX] Project Memory Index", txt)
+                p.remember(nb_mem, sid, "[INDEX] Project Memory Index", "INDEX", len(txt))
+                p.tag(nb_mem, sid, "INDEX", None)
+            if a.collection:
+                try:
+                    cols = run_json(["collection", "list"])
+                    clist = cols if isinstance(cols, list) else cols.get("collections", [])
+                    cid = next((c["id"] for c in clist if c.get("name") == a.collection), None)
+                    if not cid:
+                        try:
+                            created = run_json(["collection", "create", a.collection])
+                            cid = (created.get("collection") or created).get("id")
+                        except Exception:
+                            cols2 = run_json(["collection", "list"])
+                            clist2 = cols2 if isinstance(cols2, list) else cols2.get("collections", [])
+                            cid = next((c["id"] for c in clist2 if c.get("name") == a.collection), None)
+                    if cid:
+                        run(["collection", "add", cid, mem["id"], docs["id"]])
+                        col_status = f"added to '{a.collection}'"
+                except Exception as e:
+                    col_status = f"warn: {e}"
+            if not a.no_persona:
+                try:
+                    run(["configure", "-n", mem["id"], "--persona",
+                         f"You are the Senior Architect and Historian for project {proj}. Answer concisely from project logs, plans, ADRs, bugs, and experiments, citing exact dates and [N] sources."])
+                    run(["configure", "-n", docs["id"], "--persona",
+                         f"You are a Strict Technical & Scientific Verifier for {proj}. Answer strictly from uploaded reference documents with inline [N] citations, exact metrics, and explicitly flag any unsupported claims."])
+                except Exception as e:
+                    print(f"[warn] configure persona: {e}", file=sys.stderr)
 
-    brief = p.build_brief()
-    print(json.dumps({
-        "project": proj,
-        "toolkit": tk_state,
-        "collection": col_status,
-        "memory": cfg["notebooks"]["memory"],
-        "docs": cfg["notebooks"]["docs"],
-        "brief": str(brief),
-    }, indent=2, ensure_ascii=False))
+        brief = p.build_brief()
+        print(json.dumps({
+            "project": proj,
+            "account": {"profile": selected_profile},
+            "toolkit": tk_state,
+            "collection": col_status,
+            "memory": cfg["notebooks"]["memory"],
+            "docs": cfg["notebooks"]["docs"],
+            "brief": str(brief),
+        }, indent=2, ensure_ascii=False))
+    finally:
+        _PROFILE_OVERRIDE = prev_override
 
 
 def _save_sync(p: Project, kind: str, title_in: str, body: str | None, file_path: str | None,
@@ -1163,7 +1431,8 @@ def _infer_drive_mime(url: str) -> tuple[str, str, bool]:
 
 def cmd_ingest(a):
     p = Project.find()
-    target = a.target.strip()
+    raw_target = a.target
+    target = raw_target if Path(raw_target).expanduser().exists() else raw_target.strip()
     agent = current_agent(getattr(a, "agent", None))
     tags = [t.strip() for t in (a.tags or "").split(",") if t.strip()]
 
@@ -1293,19 +1562,75 @@ def cmd_log(a):
     print(json.dumps(res, ensure_ascii=False))
 
 
-def _find_latest_brain_dir(root: Path) -> Path | None:
-    brain_root = Path.home() / ".gemini" / "antigravity" / "brain"
-    if not brain_root.exists():
-        return None
-    cands = []
+def _antigravity_brain_roots(
+    home: Path | None = None,
+    env: dict[str, str] | None = None,
+    platform_name: str | None = None,
+) -> list[Path]:
+    """Return candidate Antigravity brain directories across Linux, macOS, and Windows."""
+    h = home or Path.home()
+    e = os.environ if env is None else env
+    plat = platform_name or sys.platform
+    names = ("antigravity", "antigravity-cli", "antigravity-ide")
+    roots: list[Path] = []
+
+    for key in ("AGY_APP_DATA_DIR", "ANTIGRAVITY_HOME"):
+        val = e.get(key)
+        if val:
+            roots.append(Path(val).expanduser() / "brain")
+
+    for name in names:
+        roots.append(h / ".gemini" / name / "brain")
+
+    if plat.startswith("win"):
+        for key in ("LOCALAPPDATA", "APPDATA"):
+            base = e.get(key)
+            if base:
+                for name in names:
+                    roots.append(Path(base) / name / "brain")
+    elif plat == "darwin":
+        app_sup = h / "Library" / "Application Support"
+        for name in names:
+            roots.append(app_sup / name / "brain")
+
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for r in roots:
+        k = str(r)
+        if k not in seen:
+            seen.add(k)
+            unique.append(r)
+    return unique
+
+
+def _find_latest_brain_dir(
+    root: Path,
+    home: Path | None = None,
+    env: dict[str, str] | None = None,
+    platform_name: str | None = None,
+) -> Path | None:
+    cands: list[tuple[float, Path]] = []
     root_str = str(root)
-    for d in brain_root.iterdir():
-        tr = d / ".system_generated" / "logs" / "transcript.jsonl"
-        if not tr.exists():
+    root_posix = root.as_posix()
+    root_json = json.dumps(root_str)[1:-1]
+    needles = [n for n in dict.fromkeys([root_str, root_posix, root_json, root.name]) if n]
+    for brain_root in _antigravity_brain_roots(home=home, env=env, platform_name=platform_name):
+        if not brain_root.exists():
             continue
-        head = tr.read_text(encoding="utf-8", errors="replace")[:4000]
-        if root_str in head or root.name in head:
-            cands.append((tr.stat().st_mtime, d))
+        try:
+            entries = list(brain_root.iterdir())
+        except OSError:
+            continue
+        for d in entries:
+            tr = d / ".system_generated" / "logs" / "transcript.jsonl"
+            if not tr.is_file():
+                continue
+            try:
+                head = tr.read_text(encoding="utf-8", errors="replace")[:4000]
+                if any(n in head for n in needles):
+                    cands.append((tr.stat().st_mtime, d))
+            except OSError:
+                continue
     if not cands:
         return None
     return max(cands, key=lambda x: x[0])[1]
@@ -1337,17 +1662,34 @@ def cmd_sync_chat(a):
             obj = json.loads(ln)
         except Exception:
             continue
-        role = obj.get("role") or obj.get("type") or ""
+        role = str(obj.get("role") or "").lower()
+        typ = str(obj.get("type") or "").upper()
+        src = str(obj.get("source") or "").upper()
+        # Antigravity transcript schema: source=USER_EXPLICIT/MODEL/SYSTEM,
+        # type=USER_INPUT/PLANNER_RESPONSE/SYSTEM_MESSAGE/GENERIC (tool output).
+        if not role:
+            if typ == "USER_INPUT" or src.startswith("USER"):
+                role = "user"
+            elif typ == "PLANNER_RESPONSE":
+                role = "assistant"
+            elif typ == "SYSTEM_MESSAGE":
+                role = "system"
+            else:
+                role = typ.lower()
         text = obj.get("text") or obj.get("content") or obj.get("userInput") or ""
         if isinstance(text, list):
             text = " ".join(str(x.get("text", x) if isinstance(x, dict) else x) for x in text)
-        text = str(text).strip()
+        text = re.sub(r"<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>", "", str(text), flags=re.S)
+        text = text.replace("<USER_REQUEST>", "").replace("</USER_REQUEST>", "").strip()
         if not text:
             continue
-        if role.lower() in ("user", "human"):
-            turns.append(f"**User:** {_clip(text, 1200)}")
-        elif role.lower() in ("assistant", "model"):
-            turns.append(f"**Assistant:** {_clip(text, 1500)}")
+        stamp = str(obj.get("created_at") or "")[:16]
+        if role in ("user", "human"):
+            turns.append(f"**User** {stamp}: {_clip(text, 2000)}")
+        elif role in ("assistant", "model"):
+            turns.append(f"**Assistant** {stamp}: {_clip(text, 2500)}")
+        elif role == "system":
+            turns.append(f"**Board/System** {stamp}: {_clip(text, 1500)}")
 
     if not turns:
         synced[conv_id] = len(lines)
@@ -1403,10 +1745,12 @@ def cmd_snapshot_repo(a):
     for doc_name in ("README.md", "AGENTS.md", "GEMINI.md", "pyproject.toml", "package.json", "requirements.txt"):
         fp = p.root / doc_name
         if fp.is_file():
-            parts.append(f"## {doc_name}\n\n" + _clip(redact_secrets(fp.read_text(errors="replace")), 12000))
+            parts.append(f"## {doc_name}\n\n" + _clip(redact_secrets(fp.read_text(encoding="utf-8", errors="replace")), 12000))
     if (p.root / ".git").exists():
-        gl = subprocess.run(["git", "-C", str(p.root), "log", f"-n{a.commits}", "--oneline", "--stat"],
-                            capture_output=True, text=True)
+        gl = subprocess.run(
+            ["git", "-C", str(p.root), "log", f"-n{a.commits}", "--oneline", "--stat"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
         if gl.returncode == 0 and gl.stdout.strip():
             parts.append(f"## Recent Git Commits (last {a.commits})\n```\n{gl.stdout.strip()[:15000]}\n```")
     res = _save_sync(p, "DOC", "Project Architecture & Context", "\n\n".join(parts), None, ["snapshot", "architecture"], None, True, False, agent)
@@ -1447,7 +1791,7 @@ def local_recall(p: Project, query: str, kind: str | None, limit: int, chars: in
                 continue
             if k in skip_kinds:
                 continue
-            txt = md.read_text(errors="replace")
+            txt = md.read_text(encoding="utf-8", errors="replace")
             title = next((ln[2:].strip() for ln in txt.splitlines() if ln.startswith("# ")), md.name)
             mtime_bonus = md.stat().st_mtime / 1e12
             chunks = [c.strip() for c in re.split(r"\n{2,}|(?=^#{2,3} )", txt, flags=re.M) if c.strip()]
@@ -1462,7 +1806,7 @@ def local_recall(p: Project, query: str, kind: str | None, limit: int, chars: in
     if include_guides and p.guides_dir.exists() and (not target_kind or target_kind == "REF"):
         for gp in p.guides_dir.glob("*.json"):
             try:
-                g = json.loads(gp.read_text())
+                g = json.loads(gp.read_text(encoding="utf-8"))
             except Exception:
                 continue
             text = json.dumps(g.get("guide"), ensure_ascii=False)
@@ -1785,6 +2129,7 @@ def cmd_quota(a):
         usage = {"error": str(e)}
     print(json.dumps({
         "project": p.cfg.get("project"),
+        "account": _active_account_info(p.root),
         "sources": {
             "memory": f"{mem_cnt}/{SOURCE_HARD_LIMIT}",
             "docs": f"{docs_cnt}/{SOURCE_HARD_LIMIT}",
@@ -1877,33 +2222,66 @@ def cmd_refresh_sources(a):
 
 def cmd_auth(a):
     act = a.action
+    info = _active_account_info()
+    prof = info["profile"]
     if act == "check":
-        print(run_cli(NBLM, ["auth", "check"], check=False))
+        print(run_cli([sys.executable, NBLM_WRAP], ["auth", "check"], check=False))
     elif act == "sync":
-        print(run_cli(NBLM_CDP, ["sync-auth"]))
+        if Path(NBLM_ACCOUNTS_PY).is_file():
+            print(run_cli([sys.executable, NBLM_ACCOUNTS_PY], ["sync", prof]))
+        else:
+            print(run_cli([sys.executable, NBLM_CDP_PY], ["sync-auth", "--profile", prof]))
     elif act == "login":
-        print(run_cli(NBLM_CDP, ["launch", "--headed"]))
+        print(run_cli([sys.executable, NBLM_CDP_PY], ["launch", "--headed", "--profile", prof]))
         print("Log in inside the Chrome window, then run: nblm-memory auth sync && nblm-cdp stop")
     elif act == "profiles":
-        print(run_cli(NBLM, ["profile", "list"], check=False))
-        print(run_cli(NBLM_CDP, ["list-profiles"], check=False))
+        print(run_cli([sys.executable, NBLM_WRAP], ["profile", "list"], check=False))
+        print(run_cli([sys.executable, NBLM_CDP_PY], ["list-profiles"], check=False))
     elif act == "doctor":
-        print(run_cli(NBLM, ["doctor"], check=False))
+        print(run_cli([sys.executable, NBLM_WRAP], ["doctor"], check=False))
 
 
-def main():
+def cmd_account(account_args: list[str]):
+    if not Path(NBLM_ACCOUNTS_PY).is_file():
+        raise SystemExit(f"Account manager not found: {NBLM_ACCOUNTS_PY}")
+    r = subprocess.run([sys.executable, NBLM_ACCOUNTS_PY, *account_args], env=_subproc_env())
+    raise SystemExit(r.returncode)
+
+
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def main(argv: list[str] | None = None):
+    _configure_stdio()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "account":
+        cmd_account(raw_argv[1:])
+        return
+
     ap = argparse.ArgumentParser(prog="nblm-memory", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
 
-    s = sp.add_parser("bootstrap", help="clone/update cache_notebookLM toolkit, bind notebooks, collection & personas")
+    s = sp.add_parser("bootstrap", help="clone/update cache_notebookLM toolkit, bind account, notebooks, collection & personas")
     s.add_argument("--project"); s.add_argument("--memory"); s.add_argument("--create-memory")
     s.add_argument("--docs"); s.add_argument("--create-docs")
+    s.add_argument("--account", help="NotebookLM profile name or email to bind to this project")
     s.add_argument("--collection", default="Antigravity Projects")
     s.add_argument("--repo-url", default=DEFAULT_REPO_URL)
     s.add_argument("--no-persona", action="store_true")
     s.add_argument("--offline-only", action="store_true")
     s.set_defaults(f=cmd_bootstrap)
+
+    s = sp.add_parser("account", add_help=False,
+                      help="manage Google/NotebookLM accounts (discover, list, use, default, add, login, sync, status, remove)")
+    s.add_argument("account_args", nargs=argparse.REMAINDER)
+    s.set_defaults(f=lambda ns: cmd_account(ns.account_args))
 
     s = sp.add_parser("init", help="bind project to memory + docs notebooks, (re)write [INDEX]")
     s.add_argument("--memory"); s.add_argument("--create-memory"); s.add_argument("--docs"); s.add_argument("--project")
@@ -2007,10 +2385,10 @@ def main():
     s.add_argument("--title"); s.add_argument("--export-type", choices=["docs", "sheets"], default="docs")
     s.add_argument("--all", action="store_true"); s.set_defaults(f=cmd_studio)
 
-    s = sp.add_parser("quota", help="check 50-source cap, local cache stats, and live account compute usage")
+    s = sp.add_parser("quota", help="check 300-source cap, local cache stats, and live account compute usage")
     s.add_argument("--refresh", action="store_true"); s.set_defaults(f=cmd_quota)
 
-    s = sp.add_parser("compact", help="consolidate closed memory sources to stay under the 50-source cap")
+    s = sp.add_parser("compact", help="consolidate closed memory sources to stay under the 300-source cap")
     s.add_argument("--kind"); s.add_argument("--statuses", default="resolved,done,superseded,wontfix")
     s.add_argument("--keep-recent", type=int, default=3); s.add_argument("--apply", action="store_true")
     s.set_defaults(f=cmd_compact)
@@ -2023,7 +2401,7 @@ def main():
     s.add_argument("action", nargs="?", choices=["check", "sync", "login", "profiles", "doctor"], default="check")
     s.set_defaults(f=cmd_auth)
 
-    a = ap.parse_args()
+    a = ap.parse_args(raw_argv)
     try:
         a.f(a)
     except RuntimeError as e:

@@ -1,0 +1,8 @@
+{
+  "name": "cache-notebooklm",
+  "version": "3.0.0",
+  "description": "Cross-platform NotebookLM project memory, 4-tier quota-saving local cache, multi-account discovery, grounded verification, and Studio artifact automation.",
+  "repository": "https://github.com/hongphuoc6104/cache_notebookLM",
+  "skills": "./skills",
+  "hooks": "./adapters/claude/hooks.json"
+}

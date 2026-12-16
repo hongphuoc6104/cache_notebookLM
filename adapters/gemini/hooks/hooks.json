@@ -1,0 +1,46 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "cache-notebooklm-session-start",
+            "type": "command",
+            "command": "\"${extensionPath}/../../.venv/bin/python\" \"${extensionPath}/hooks.py\" session_start || \"${extensionPath}\\..\\..\\.venv\\Scripts\\python.exe\" \"${extensionPath}/hooks.py\" session_start || py -3 \"${extensionPath}/hooks.py\" session_start || python3 \"${extensionPath}/hooks.py\" session_start || python \"${extensionPath}/hooks.py\" session_start",
+            "description": "Inject NotebookLM local cache (.nblm/brief.md) or bootstrap reminder",
+            "timeout": 5000
+          }
+        ]
+      }
+    ],
+    "AfterTool": [
+      {
+        "matcher": "run_shell_command",
+        "hooks": [
+          {
+            "name": "cache-notebooklm-after-tool",
+            "type": "command",
+            "command": "\"${extensionPath}/../../.venv/bin/python\" \"${extensionPath}/hooks.py\" after_tool || \"${extensionPath}\\..\\..\\.venv\\Scripts\\python.exe\" \"${extensionPath}/hooks.py\" after_tool || py -3 \"${extensionPath}/hooks.py\" after_tool || python3 \"${extensionPath}/hooks.py\" after_tool || python \"${extensionPath}/hooks.py\" after_tool",
+            "description": "Record nblm-memory log/sync-chat executions",
+            "timeout": 5000
+          }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "cache-notebooklm-after-agent",
+            "type": "command",
+            "command": "\"${extensionPath}/../../.venv/bin/python\" \"${extensionPath}/hooks.py\" after_agent || \"${extensionPath}\\..\\..\\.venv\\Scripts\\python.exe\" \"${extensionPath}/hooks.py\" after_agent || py -3 \"${extensionPath}/hooks.py\" after_agent || python3 \"${extensionPath}/hooks.py\" after_agent || python \"${extensionPath}/hooks.py\" after_agent",
+            "description": "Remind to run nblm-memory log after substantial work",
+            "timeout": 5000
+          }
+        ]
+      }
+    ]
+  }
+}

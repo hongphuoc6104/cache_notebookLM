@@ -1,0 +1,4 @@
+- **NotebookLM bắt buộc (`cache_notebookLM`)**: Mọi dự án phải có `.notebooklm.json`; nếu chưa có, chạy `nblm-memory bootstrap --project "<tên>"` trước khi làm việc.
+- **Chọn tài khoản cùng User**: Khi có >1 tài khoản hoặc mã thoát `3` (`needs_selection`), chạy `nblm-account discover --json` và hỏi user chọn, cấm tự đoán; gắn bằng `--account` hoặc `nblm-account use <profile> --project`.
+- **Truy xuất 4 tầng**: `.nblm/brief.md` (Tier 0) → `recall` local/guides (Tier 1) → `recall --remote` (Tier 2) → `ask`/`verify` (Tier 3); giữ trần 300 nguồn (`quota`, `compact`).
+- **Lưu trữ, chứng thực & bảo mật**: Lưu `PLAN/ISSUE/BUG/DECISION/EXP` (`save`), `ingest`, cuối phiên `log`, kiểm chứng `verify`. Tắt Chrome (`nblm-cdp stop`); cấm lộ/commit `.env`, cookie, token, `storage_state.json`.

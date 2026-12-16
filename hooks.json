@@ -1,18 +1,30 @@
 {
   "notebooklm-memory": {
     "SessionStart": [
-      { "type": "command", "command": "python3 ./hooks/memory_hooks.py session_start", "timeout": 5 }
+      {
+        "type": "command",
+        "command": ".venv/bin/python hooks/memory_hooks.py session_start || .venv\\Scripts\\python.exe hooks/memory_hooks.py session_start || py -3 hooks/memory_hooks.py session_start || python3 hooks/memory_hooks.py session_start || python hooks/memory_hooks.py session_start",
+        "timeout": 5
+      }
     ],
     "PostToolUse": [
       {
         "matcher": "run_command",
         "hooks": [
-          { "type": "command", "command": "python3 ./hooks/memory_hooks.py post_tool", "timeout": 5 }
+          {
+            "type": "command",
+            "command": ".venv/bin/python hooks/memory_hooks.py post_tool || .venv\\Scripts\\python.exe hooks/memory_hooks.py post_tool || py -3 hooks/memory_hooks.py post_tool || python3 hooks/memory_hooks.py post_tool || python hooks/memory_hooks.py post_tool",
+            "timeout": 5
+          }
         ]
       }
     ],
     "Stop": [
-      { "type": "command", "command": "python3 ./hooks/memory_hooks.py stop", "timeout": 5 }
+      {
+        "type": "command",
+        "command": ".venv/bin/python hooks/memory_hooks.py stop || .venv\\Scripts\\python.exe hooks/memory_hooks.py stop || py -3 hooks/memory_hooks.py stop || python3 hooks/memory_hooks.py stop || python hooks/memory_hooks.py stop",
+        "timeout": 5
+      }
     ]
   }
 }
